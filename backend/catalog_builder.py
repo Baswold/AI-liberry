@@ -20,7 +20,9 @@ from docx import Document
 import openpyxl
 from mutagen import File as MutagenFile
 
-class CatalogBuilder:
+from logger_config import LoggerMixin
+
+class CatalogBuilder(LoggerMixin):
     def __init__(self, directory_path: str, ai_client):
         self.directory_path = Path(directory_path)
         self.ai_client = ai_client
@@ -69,13 +71,13 @@ class CatalogBuilder:
     
     def build_catalog(self, progress_callback: Optional[Callable] = None):
         """Build the complete file catalog"""
-        print(f"🔍 Starting catalog build for: {self.directory_path}")
-        
+        self.logger.info(f"🔍 Starting catalog build for: {self.directory_path}")
+
         # Get all files
         all_files = list(self._get_all_files())
         total_files = len(all_files)
-        
-        print(f"📊 Found {total_files} files to process")
+
+        self.logger.info(f"📊 Found {total_files} files to process")
         
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
@@ -95,8 +97,8 @@ class CatalogBuilder:
                     if file_info:
                         # Insert or update file record
                         cursor.execute('''
-                            INSERT OR REPLACE INTO files 
-                            (path, name, size, modified_time, file_type, mime_type, 
+                            INSERT OR REPLACE INTO files
+                            (path, name, size, modified_time, file_type, mime_type,
                              content_hash, description, content_text, metadata_json, indexed_time)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ''', (
@@ -112,12 +114,17 @@ class CatalogBuilder:
                             file_info['metadata_json'],
                             datetime.now().isoformat()
                         ))
-                        
-                        # Update FTS index
+
+                        # Get the actual rowid for the file we just inserted/updated
+                        cursor.execute('SELECT id FROM files WHERE path = ?', (str(file_path),))
+                        file_id = cursor.fetchone()[0]
+
+                        # Update FTS index with correct rowid
                         cursor.execute('''
                             INSERT OR REPLACE INTO files_fts (rowid, name, description, content_text)
-                            VALUES (last_insert_rowid(), ?, ?, ?)
+                            VALUES (?, ?, ?, ?)
                         ''', (
+                            file_id,
                             file_info['name'],
                             file_info['description'],
                             file_info['content_text']
@@ -126,15 +133,16 @@ class CatalogBuilder:
                     # Commit every 100 files
                     if i % 100 == 0:
                         conn.commit()
-                        
+                        self.logger.debug(f"Progress: {i}/{total_files} files processed")
+
                 except Exception as e:
-                    print(f"❌ Error processing {file_path}: {e}")
+                    self.logger.error(f"❌ Error processing {file_path}: {e}", exc_info=True)
                     continue
-            
+
             # Final commit
             conn.commit()
-        
-        print("✅ Catalog build complete!")
+
+        self.logger.info("✅ Catalog build complete!")
     
     def _get_all_files(self):
         """Get all files in the directory recursively"""
@@ -168,6 +176,7 @@ class CatalogBuilder:
     def _process_file(self, file_path: Path) -> Optional[Dict[str, Any]]:
         """Process a single file and extract information"""
         try:
+            self.logger.debug(f"Processing file: {file_path}")
             stat = file_path.stat()
             
             # Basic file information
@@ -194,9 +203,9 @@ class CatalogBuilder:
             )
             
             return file_info
-            
+
         except Exception as e:
-            print(f"Error processing file {file_path}: {e}")
+            self.logger.error(f"Error processing file {file_path}: {e}", exc_info=True)
             return None
     
     def _get_file_hash(self, file_path: Path) -> str:
@@ -215,6 +224,7 @@ class CatalogBuilder:
         """Extract content and metadata from file"""
         try:
             file_ext = file_path.suffix.lower()
+            self.logger.debug(f"Extracting content from {file_ext} file: {file_path.name}")
             
             # Text files
             if file_ext in self.supported_text_types:
@@ -247,9 +257,9 @@ class CatalogBuilder:
             else:
                 # Unknown file type - just return basic info
                 return '', {'file_type': file_ext}
-                
+
         except Exception as e:
-            print(f"Error extracting content from {file_path}: {e}")
+            self.logger.warning(f"Error extracting content from {file_path}: {e}")
             return '', {}
     
     def _extract_text_content(self, file_path: Path) -> tuple:

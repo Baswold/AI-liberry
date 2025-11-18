@@ -19,6 +19,12 @@ from catalog_builder import CatalogBuilder
 from search_engine import SearchEngine
 from ai_client import AIClient
 from config_manager import ConfigManager
+from logger_config import setup_logging, get_logger
+from validators import InputValidator, ValidationError
+
+# Initialize logging
+setup_logging(log_level='INFO', log_to_file=True)
+logger = get_logger('app')
 
 app = Flask(__name__)
 CORS(app)
@@ -43,15 +49,18 @@ catalog_progress = {
 @app.route('/health', methods=['GET'])
 def health_check():
     """Health check endpoint"""
+    logger.debug("Health check requested")
     return jsonify({'status': 'healthy', 'timestamp': datetime.now().isoformat()})
 
 @app.route('/config', methods=['GET'])
 def get_config():
     """Get current configuration"""
     try:
+        logger.debug("Loading configuration")
         config = config_manager.load_config()
         return jsonify(config)
     except Exception as e:
+        logger.error(f"Error loading configuration: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 @app.route('/config', methods=['POST'])
@@ -59,24 +68,36 @@ def save_config():
     """Save configuration"""
     try:
         config_data = request.json
+
+        # Validate JSON data
+        InputValidator.validate_json_data(config_data)
+
+        logger.info("Saving configuration")
         config_manager.save_config(config_data)
         return jsonify({'success': True})
+    except ValidationError as e:
+        logger.warning(f"Configuration validation failed: {e}")
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
+        logger.error(f"Error saving configuration: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 @app.route('/catalog/start', methods=['POST'])
 def start_catalog_build():
     """Start the catalog building process"""
     global catalog_builder, ai_client, catalog_progress
-    
+
     try:
         data = request.json
         directory_path = data.get('directoryPath')
         ai_config = data.get('aiConfig', {})
-        
-        if not directory_path or not os.path.exists(directory_path):
-            return jsonify({'error': 'Invalid directory path'}), 400
-        
+
+        # Validate inputs
+        directory_path = InputValidator.validate_directory_path(directory_path)
+        ai_config = InputValidator.validate_ai_config(ai_config)
+
+        logger.info(f"Starting catalog build for directory: {directory_path}")
+
         # Initialize AI client
         ai_client = AIClient(ai_config)
         
@@ -97,26 +118,33 @@ def start_catalog_build():
         # Start catalog building in background thread
         def build_catalog():
             try:
+                logger.info("Catalog building thread started")
                 catalog_builder.build_catalog(progress_callback=update_progress)
                 catalog_progress['isComplete'] = True
                 catalog_progress['endTime'] = datetime.now().isoformat()
                 catalog_progress['progress'] = 100
-                
+
                 # Initialize search engine after catalog is complete
                 global search_engine
                 search_engine = SearchEngine(catalog_builder.db_path, ai_client)
-                
+                logger.info("Catalog building completed successfully")
+
             except Exception as e:
-                print(f"Error building catalog: {e}")
+                logger.error(f"Error building catalog: {e}", exc_info=True)
                 catalog_progress['error'] = str(e)
         
         thread = threading.Thread(target=build_catalog)
         thread.daemon = True
         thread.start()
         
+        logger.info("Catalog building request accepted")
         return jsonify({'success': True, 'message': 'Catalog building started'})
-        
+
+    except ValidationError as e:
+        logger.warning(f"Catalog build validation failed: {e}")
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
+        logger.error(f"Error starting catalog build: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 def update_progress(current_file, files_processed, total_files):
@@ -139,19 +167,23 @@ def get_catalog_progress():
 def search_files():
     """Search files using natural language query"""
     global search_engine
-    
+
     try:
         if not search_engine:
+            logger.warning("Search attempted before catalog initialization")
             return jsonify({'error': 'Search engine not initialized. Please wait for catalog to complete.'}), 400
-        
+
         data = request.json
-        query = data.get('query', '').strip()
-        
-        if not query:
-            return jsonify({'error': 'Query cannot be empty'}), 400
-        
+        query = data.get('query', '')
+
+        # Validate and sanitize query
+        query = InputValidator.validate_search_query(query)
+
+        logger.info(f"Search query: {query}")
+
         # Perform search
         results = search_engine.search(query)
+        logger.debug(f"Search returned {len(results.get('files', []))} results")
         
         return jsonify({
             'message': results['message'],
@@ -159,8 +191,12 @@ def search_files():
             'query': query,
             'timestamp': datetime.now().isoformat()
         })
-        
+
+    except ValidationError as e:
+        logger.warning(f"Search validation failed: {e}")
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
+        logger.error(f"Search error: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 @app.route('/file/open', methods=['POST'])
@@ -169,9 +205,11 @@ def open_file():
     try:
         data = request.json
         file_path = data.get('filePath')
-        
-        if not file_path or not os.path.exists(file_path):
-            return jsonify({'error': 'File not found'}), 404
+
+        # Validate file path
+        file_path = InputValidator.validate_file_path(file_path, must_exist=True)
+
+        logger.info(f"Opening file: {file_path}")
         
         # Open file with system default application
         import subprocess
@@ -185,19 +223,24 @@ def open_file():
         else:  # Linux
             subprocess.run(['xdg-open', file_path])
         
+        logger.debug(f"File opened successfully: {file_path}")
         return jsonify({'success': True})
-        
+
+    except ValidationError as e:
+        logger.warning(f"File open validation failed: {e}")
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
+        logger.error(f"Error opening file: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
     # Ensure data directory exists
     data_dir = Path.home() / '.ai_library'
     data_dir.mkdir(exist_ok=True)
-    
-    print("🚀 AI Library Backend starting...")
-    print(f"📁 Data directory: {data_dir}")
-    print("🌐 Server running on http://localhost:5000")
-    
+
+    logger.info("🚀 AI Library Backend starting...")
+    logger.info(f"📁 Data directory: {data_dir}")
+    logger.info("🌐 Server running on http://localhost:5000")
+
     app.run(host='0.0.0.0', port=5000, debug=False)
 

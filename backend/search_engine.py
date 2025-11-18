@@ -7,8 +7,9 @@ import sqlite3
 import json
 from pathlib import Path
 from typing import Dict, List, Any
+from logger_config import LoggerMixin
 
-class SearchEngine:
+class SearchEngine(LoggerMixin):
     def __init__(self, db_path: Path, ai_client):
         self.db_path = db_path
         self.ai_client = ai_client
@@ -16,10 +17,13 @@ class SearchEngine:
     def search(self, query: str) -> Dict[str, Any]:
         """Search for files based on natural language query"""
         try:
+            self.logger.info(f"Searching for: {query}")
+
             # Get all files with descriptions for AI processing
             file_descriptions = self._get_file_descriptions()
-            
+
             if not file_descriptions:
+                self.logger.warning("No files in catalog")
                 return {
                     'message': "No files have been cataloged yet. Please wait for the catalog to complete.",
                     'files': []
@@ -35,17 +39,20 @@ class SearchEngine:
             
             # If no AI matches, try FTS search as fallback
             if not matched_files:
+                self.logger.debug("No AI matches, trying FTS search")
                 matched_files = self._fts_search(query)
                 if matched_files:
+                    self.logger.info(f"FTS search found {len(matched_files)} results")
                     ai_response['message'] = f"I found {len(matched_files)} files that might match your search for '{query}':"
             
+            self.logger.info(f"Search completed: {len(matched_files)} results")
             return {
                 'message': ai_response.get('message', f"I searched for '{query}' but didn't find any matching files."),
                 'files': matched_files
             }
-            
+
         except Exception as e:
-            print(f"Search error: {e}")
+            self.logger.error(f"Search error: {e}", exc_info=True)
             return {
                 'message': "I encountered an error while searching. Please try again.",
                 'files': []
@@ -74,9 +81,9 @@ class SearchEngine:
                     })
                 
                 return files
-                
+
         except Exception as e:
-            print(f"Error getting file descriptions: {e}")
+            self.logger.error(f"Error getting file descriptions: {e}", exc_info=True)
             return []
     
     def _get_files_by_numbers(self, file_numbers: List[int], file_descriptions: List[Dict]) -> List[Dict[str, Any]]:
@@ -125,9 +132,9 @@ class SearchEngine:
                     })
                 
                 return files
-                
+
         except Exception as e:
-            print(f"FTS search error: {e}")
+            self.logger.error(f"FTS search error: {e}", exc_info=True)
             return []
     
     def _format_file_size(self, size_bytes: int) -> str:
@@ -169,9 +176,9 @@ class SearchEngine:
                     'file_types': file_types,
                     'total_size': self._format_file_size(total_size)
                 }
-                
+
         except Exception as e:
-            print(f"Error getting stats: {e}")
+            self.logger.error(f"Error getting stats: {e}", exc_info=True)
             return {
                 'total_files': 0,
                 'file_types': {},
